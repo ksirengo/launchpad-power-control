@@ -1,6 +1,13 @@
 /*
- * board_f28379d.c - LAUNCHXL-F28379D hardware layer (C2000Ware DriverLib).
- * See board.h for the pin map.
+ * board_f28379d.c - LAUNCHXL-F28379D hardware layer (C2000Ware DriverLib),
+ * for your own power stage and sensing circuit.
+ *
+ *   EPWM1A/B  GPIO0 / GPIO1   leg A high / low side (complementary + dead band)
+ *   EPWM2A/B  GPIO2 / GPIO3   leg B high / low side (inverter build only)
+ *   ADCINA2   CH0             buck Vout     | inverter vC
+ *   ADCINA3   CH1             inductor current
+ *   ADCINB2   CH2             buck Vin      | inverter Vdc
+ *   GPIO31    LED (LD10)      heartbeat / fault blink
  */
 #include "board.h"
 #include "../config.h"
@@ -170,7 +177,7 @@ static inline float adc_to_phys(uint16_t counts, float offset_v, float scale)
     return ((float)counts * ADC_V_PER_COUNT - offset_v) * scale;
 }
 
-RAMFUNC void board_read(app_meas_t *m)
+RAMFUNC bool board_read(app_meas_t *m)
 {
     m->v_out = adc_to_phys(ADC_readResult(ADCARESULT_BASE, ADC_SOC_NUMBER0),
                            SENSE_CH0_OFFSET_V, SENSE_CH0_SCALE);
@@ -178,6 +185,8 @@ RAMFUNC void board_read(app_meas_t *m)
                            SENSE_CH1_OFFSET_V, SENSE_CH1_SCALE);
     m->v_in  = adc_to_phys(ADC_readResult(ADCBRESULT_BASE, ADC_SOC_NUMBER0),
                            SENSE_CH2_OFFSET_V, SENSE_CH2_SCALE);
+    m->hw_fault = false;   /* no gate-driver fault input on this board */
+    return true;
 }
 
 static inline uint16_t duty_to_cmpa(float duty)
@@ -228,6 +237,10 @@ bool board_adc_overflow(void)
         return true;
     }
     return false;
+}
+
+void board_poll(void)
+{
 }
 
 void board_led_toggle(void)

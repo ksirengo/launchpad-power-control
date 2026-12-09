@@ -36,7 +36,8 @@ static uint16_t inv_check(const app_meas_t *m, float vdc)
     if ((m->i_l > INV_OCP_A) || (m->i_l < -INV_OCP_A))     { f |= APP_FAULT_OCP; }
     if ((m->v_out > INV_OVP_V) || (m->v_out < -INV_OVP_V)) { f |= APP_FAULT_OVP; }
     if (vdc < INV_VDC_UV_V)                                { f |= APP_FAULT_VIN_UV; }
-    if (vdc > INV_VDC_OV_V)                                { f |= APP_FAULT_VIN_OV; }
+    if (vdc > INV_VDC_TRIP_V)                              { f |= APP_FAULT_VIN_OV; }
+    if (m->hw_fault)                                       { f |= APP_FAULT_DRIVER; }
     return f;
 }
 
@@ -91,7 +92,7 @@ RAMFUNC void inv_step(const app_cmd_t *cmd, const app_meas_t *m,
         float vref = amp * sinf(th);
         float vinv;
 
-#if (INV_CONTROL_MODE == INV_CLOSED_LOOP)
+#if (CONTROL_MODE == CTRL_CLOSED_LOOP)
         float iff  = INV_C_F * INV_W0 * amp * cosf(th);   /* C*dvref/dt */
         float iref = ctrl_clamp(ctrl_pr_step(&s_pr, vref - m->v_out) + iff,
                                 -INV_I_REF_MAX_A, INV_I_REF_MAX_A);

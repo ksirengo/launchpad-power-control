@@ -1,8 +1,9 @@
-# Firmware build for LAUNCHXL-F28379D (CPU1) with TI's C2000 compiler.
+# Firmware build with TI's C2000 compiler.
 #
-#   make APP=buck                         synchronous buck (default)
-#   make APP=inverter                     inverter, open loop (default mode)
-#   make APP=inverter MODE=closed         inverter, closed loop
+#   make                                  F28379D, buck, open loop (defaults)
+#   make BOARD=f280049c                   LAUNCHXL-F280049C + BOOSTXL-DRV8323RS
+#   make APP=inverter                     inverter instead of buck
+#   make MODE=closed                      closed loop (buck or inverter)
 #   make MEM=ram                          RAM build for quick debugging
 #   make test                             host-side unit tests + simulation
 #
@@ -10,9 +11,10 @@
 C2000WARE    ?= $(HOME)/ti/C2000Ware
 CG_TOOL_ROOT ?= $(HOME)/ti/ccs/tools/compiler/ti-cgt-c2000
 
-APP  ?= buck
-MODE ?= open
-MEM  ?= flash
+BOARD ?= f28379d
+APP   ?= buck
+MODE  ?= open
+MEM   ?= flash
 
 # ---------------------------------------------------------------------------
 ifeq ($(APP),buck)
@@ -24,45 +26,65 @@ else
 endif
 
 ifeq ($(MODE),closed)
-  MODE_DEF := INV_CLOSED_LOOP
+  MODE_DEF := CTRL_CLOSED_LOOP
 else ifeq ($(MODE),open)
-  MODE_DEF := INV_OPEN_LOOP
+  MODE_DEF := CTRL_OPEN_LOOP
 else
   $(error MODE must be open or closed)
 endif
 
-DEVICE_DIR := $(C2000WARE)/device_support/f2837xd
-DRIVERLIB  := $(C2000WARE)/driverlib/f2837xd/driverlib
+ifeq ($(BOARD),f28379d)
+  BOARD_DEF  := BOARD_F28379D
+  DEVICE_DIR := $(C2000WARE)/device_support/f2837xd
+  DRIVERLIB  := $(C2000WARE)/driverlib/f2837xd/driverlib
+  BOARD_SRCS := src/hal/board_f28379d.c
+  CODESTART  := $(DEVICE_DIR)/common/source/F2837xD_CodeStartBranch.asm
+  CPUFLAGS   := --cla_support=cla1 --tmu_support=tmu0 --vcu_support=vcu2 \
+                --define=CPU1 --define=_LAUNCHXL_F28379D
+  LINK_FLASH := $(DEVICE_DIR)/common/cmd/2837xD_FLASH_lnk_cpu1.cmd
+  LINK_RAM   := $(DEVICE_DIR)/common/cmd/2837xD_RAM_lnk_cpu1.cmd
+else ifeq ($(BOARD),f280049c)
+  BOARD_DEF  := BOARD_F280049C_DRV8323RS
+  DEVICE_DIR := $(C2000WARE)/device_support/f28004x
+  DRIVERLIB  := $(C2000WARE)/driverlib/f28004x/driverlib
+  BOARD_SRCS := src/hal/board_f280049c_drv8323rs.c src/hal/drv8323.c
+  CODESTART  := $(DEVICE_DIR)/common/source/f28004x_codestartbranch.asm
+  CPUFLAGS   := --cla_support=cla2 --tmu_support=tmu0 --vcu_support=vcrc \
+                --define=_LAUNCHXL_F280049C
+  LINK_FLASH := $(DEVICE_DIR)/common/cmd/28004x_generic_flash_lnk.cmd
+  LINK_RAM   := $(DEVICE_DIR)/common/cmd/28004x_generic_ram_lnk.cmd
+else
+  $(error BOARD must be f28379d or f280049c)
+endif
 
 CC  := $(CG_TOOL_ROOT)/bin/cl2000
 HEX := $(CG_TOOL_ROOT)/bin/hex2000
 
-BUILD  := build/$(APP)$(if $(filter inverter,$(APP)),_$(MODE))_$(MEM)
+BUILD  := build/$(BOARD)_$(APP)_$(MODE)_$(MEM)
 TARGET := $(BUILD)/launchpad_power_$(APP).out
 
 SRCS := src/main.c \
-        src/hal/board_f28379d.c \
+        $(BOARD_SRCS) \
         src/app/app_buck.c \
         src/app/app_inverter.c \
         src/control/ctrl.c \
         $(DEVICE_DIR)/common/source/device.c
-ASMS := $(DEVICE_DIR)/common/source/F2837xD_CodeStartBranch.asm
+ASMS := $(CODESTART)
 
-CFLAGS := -v28 -ml -mt --cla_support=cla1 --float_support=fpu32 \
-          --tmu_support=tmu0 --vcu_support=vcu2 --abi=eabi \
+CFLAGS := -v28 -ml -mt --float_support=fpu32 $(CPUFLAGS) --abi=eabi \
           -O2 --fp_mode=relaxed -g \
           --gen_func_subsections=on --gen_data_subsections=on \
           --diag_warning=225 --diag_wrap=off --display_error_number \
-          --define=CPU1 --define=_LAUNCHXL_F28379D \
-          --define=APP_SELECT=$(APP_DEF) --define=INV_CONTROL_MODE=$(MODE_DEF) \
+          --define=BOARD_SELECT=$(BOARD_DEF) \
+          --define=APP_SELECT=$(APP_DEF) --define=CONTROL_MODE=$(MODE_DEF) \
           -I$(CG_TOOL_ROOT)/include -I$(DRIVERLIB) \
           -I$(DEVICE_DIR)/common/include -Isrc
 
 ifeq ($(MEM),flash)
   CFLAGS  += --define=_FLASH
-  LINKCMD := $(DEVICE_DIR)/common/cmd/2837xD_FLASH_lnk_cpu1.cmd
+  LINKCMD := $(LINK_FLASH)
 else ifeq ($(MEM),ram)
-  LINKCMD := $(DEVICE_DIR)/common/cmd/2837xD_RAM_lnk_cpu1.cmd
+  LINKCMD := $(LINK_RAM)
 else
   $(error MEM must be flash or ram)
 endif

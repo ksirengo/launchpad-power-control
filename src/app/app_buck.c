@@ -7,6 +7,10 @@
  * The inner loop controls the inductor voltage, so with the Vin feed-forward
  * its gain does not depend on the input voltage: Kp_i = wc_i * L.
  * The outer loop sees roughly 1/(sC): Kp_v = wc_v * C.
+ *
+ * CONTROL_MODE == CTRL_OPEN_LOOP: duty = vref / Vin, no feedback. Use it for
+ * the first power-up and to check the sensors (including the current sign)
+ * before closing the loops. Protections are active in both modes.
  */
 #include "app.h"
 #include "../control/ctrl.h"
@@ -39,7 +43,8 @@ static uint16_t buck_check(const app_meas_t *m)
     if ((m->i_l > BUCK_OCP_A) || (m->i_l < -BUCK_OCP_A)) { f |= APP_FAULT_OCP; }
     if (m->v_out > BUCK_OVP_V)                           { f |= APP_FAULT_OVP; }
     if (m->v_in  < BUCK_VIN_UV_V)                        { f |= APP_FAULT_VIN_UV; }
-    if (m->v_in  > BUCK_VIN_OV_V)                        { f |= APP_FAULT_VIN_OV; }
+    if (m->v_in  > BUCK_VIN_TRIP_V)                      { f |= APP_FAULT_VIN_OV; }
+    if (m->hw_fault)                                     { f |= APP_FAULT_DRIVER; }
     return f;
 }
 
@@ -92,6 +97,8 @@ RAMFUNC void buck_step(const app_cmd_t *cmd, const app_meas_t *m,
 
         float target = ctrl_clamp(cmd->ref, 0.0f, 0.9f * BUCK_OVP_V);
         float vref   = ctrl_ramp_step(&s_ramp, target);
+
+#if (CONTROL_MODE == CTRL_CLOSED_LOOP)
         float iref   = ctrl_pi_step(&s_pi_v, vref - m->v_out);
 
         /* Limit the inner loop to what the duty range can produce, so its
@@ -101,6 +108,9 @@ RAMFUNC void buck_step(const app_cmd_t *cmd, const app_meas_t *m,
         float vl = ctrl_pi_step(&s_pi_i, iref - m->i_l);
 
         out->duty_a = ctrl_clamp((m->v_out + vl) / vin, DUTY_MIN, DUTY_MAX);
+#else
+        out->duty_a = ctrl_clamp(vref / vin, DUTY_MIN, DUTY_MAX);
+#endif
         out->duty_b = 0.0f;
         out->pwm_on = true;
         st->ref_now  = vref;

@@ -21,6 +21,7 @@ typedef struct {
     float v_out;  /* CH0: buck output voltage   | inverter capacitor voltage */
     float i_l;    /* CH1: inductor current      | inductor current           */
     float v_in;   /* CH2: buck input voltage    | DC-link voltage            */
+    bool  hw_fault; /* gate driver reports a fault (or is not configured)    */
 } app_meas_t;
 
 /* Written from the debugger (CCS Expressions window) or a host interface. */
@@ -46,6 +47,7 @@ typedef enum {
 #define APP_FAULT_OVP     0x0002U
 #define APP_FAULT_VIN_UV  0x0004U
 #define APP_FAULT_VIN_OV  0x0008U
+#define APP_FAULT_DRIVER  0x0010U   /* gate-driver fault pin / setup failed */
 
 typedef struct {
     app_state_t state;

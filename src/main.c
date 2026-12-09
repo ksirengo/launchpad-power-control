@@ -1,9 +1,13 @@
 /*
- * main.c - LAUNCHXL-F28379D power converter control loop.
+ * main.c - power converter control loop for the C2000 LaunchPads.
+ *
+ * Boards (BOARD_SELECT): LAUNCHXL-F28379D with your own power stage, or
+ * LAUNCHXL-F280049C + BOOSTXL-DRV8323RS.
  *
  * Build-time selection (see config.h / Makefile):
  *   APP_BUCK      synchronous buck, cascaded voltage/current PI
- *   APP_INVERTER  single-phase full bridge, unipolar SPWM, open or closed loop
+ *   APP_INVERTER  single-phase full bridge, unipolar SPWM
+ *   CONTROL_MODE  CTRL_OPEN_LOOP (default) or CTRL_CLOSED_LOOP, both apps
  *
  * Operation from Code Composer Studio (Expressions window, continuous refresh):
  *   g_cmd.enable = 1    start (PWM released after checks pass)
@@ -50,6 +54,7 @@ void main(void)
                     : (g_status.state == APP_STATE_RUN)   ? 250U : 1000U;
         DEVICE_DELAY_US(ms * 1000U);
         board_led_toggle();
+        board_poll();      /* slow housekeeping, e.g. gate-driver status */
     }
 }
 
@@ -65,11 +70,17 @@ static __interrupt void control_isr(void)
     app_cmd_t  cmd;
     app_status_t st;
 
-    board_read(&m);
-
     cmd = g_cmd;           /* snapshot the debugger-written command */
     st  = g_status;
-    app_step(&cmd, &m, &out, &st);
+    if (board_read(&m)) {
+        app_step(&cmd, &m, &out, &st);
+    } else {
+        /* Board not ready yet (e.g. current-sense offset calibration):
+         * keep the switches off and the application idle. */
+        out.duty_a = 0.0f;
+        out.duty_b = 0.0f;
+        out.pwm_on = false;
+    }
     board_apply(&out);
     g_status = st;
     g_meas   = m;

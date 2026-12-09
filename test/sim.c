@@ -8,7 +8,7 @@
  * k+1 (one period of transport delay). The plant is integrated with RK4 at
  * SUBSTEPS points per PWM period.
  *
- * Build with -DINV_CONTROL_MODE=0 or 1 to select the inverter controller.
+ * Build with -DCONTROL_MODE=0 (open loop) or 1 (closed loop).
  * Pass a directory as argv[1] to write CSV waveforms.
  */
 #include "test_util.h"
@@ -63,6 +63,7 @@ typedef struct {
     app_status_t st;
     app_out_t    applied;    /* duty acting in the current period */
     float i_peak;
+    bool  hw_fault;          /* simulated gate-driver fault pin */
 } buck_sim_t;
 
 static void buck_sim_init(buck_sim_t *s, float vin, float R)
@@ -79,7 +80,7 @@ static void buck_sim_run(buck_sim_t *s, float seconds, float t0)
     lc_t p = { BUCK_L_H * s_lscale, BUCK_C_F * s_cscale, s->R };
     int n = (int)(seconds / CTRL_TS);
     for (int k = 0; k < n; k++) {
-        app_meas_t m = { (float)s->x[1], (float)s->x[0], s->vin };
+        app_meas_t m = { (float)s->x[1], (float)s->x[0], s->vin, s->hw_fault };
         app_out_t  next;
         buck_step(&s->cmd, &m, &next, &s->st);
 
@@ -106,11 +107,17 @@ static void buck_sim_run(buck_sim_t *s, float seconds, float t0)
 static int buck_tests(const char *dir)
 {
     char path[512];
-    printf("Buck converter (Vin %.0f V -> %.0f V)\n", BUCK_VIN_NOM_V, BUCK_VOUT_REF_V);
+    const int closed = (CONTROL_MODE == CTRL_CLOSED_LOOP);
+    printf("Buck converter, %s (Vin %.0f V -> %.0f V)\n",
+           closed ? "closed loop (cascaded PI)" : "open loop (duty = vref/Vin)",
+           BUCK_VIN_NOM_V, BUCK_VOUT_REF_V);
     buck_sim_t s;
 
     /* 1. Soft start and regulation into 6 ohm (2 A). */
-    if (dir) { snprintf(path, sizeof path, "%s/buck.csv", dir); s_csv = fopen(path, "w"); }
+    if (dir) {
+        snprintf(path, sizeof path, "%s/buck_%s.csv", dir, closed ? "cl" : "ol");
+        s_csv = fopen(path, "w");
+    }
     if (s_csv) fprintf(s_csv, "t,vref,vout,il,duty,state\n");
     buck_sim_init(&s, BUCK_VIN_NOM_V, 6.0f);
     buck_sim_run(&s, 0.01f, 0.0f);
@@ -184,7 +191,21 @@ static int buck_tests(const char *dir)
     CHECK(s.st.state == APP_STATE_RUN && fabs(s.x[1] - BUCK_VOUT_REF_V) < 0.12,
           "restart after clearing fault (%.2f V)", s.x[1]);
 
-    /* 7. Refuses to start with input under-voltage. */
+    /* 7. Gate-driver fault pin trips the converter. */
+    buck_sim_init(&s, BUCK_VIN_NOM_V, 6.0f);
+    s.cmd.enable = true;
+    buck_sim_run(&s, 0.3f, 0.0f);
+    s.hw_fault = true;
+    buck_sim_run(&s, 0.001f, 0.3f);
+    CHECK(s.st.state == APP_STATE_FAULT && (s.st.fault & APP_FAULT_DRIVER) && !s.applied.pwm_on,
+          "gate-driver fault -> DRIVER fault, PWM off (fault=0x%04x)", s.st.fault);
+    s.cmd.enable = false;
+    buck_sim_run(&s, 0.01f, 0.31f);
+    s.cmd.enable = true;
+    buck_sim_run(&s, 0.01f, 0.32f);
+    CHECK(s.st.state == APP_STATE_FAULT, "cannot restart while the driver still reports a fault");
+
+    /* 8. Refuses to start with input under-voltage. */
     buck_sim_init(&s, 10.0f, 6.0f);
     s.cmd.enable = true;
     buck_sim_run(&s, 0.01f, 0.0f);
@@ -228,7 +249,7 @@ static inv_meas_t inv_sim_run(inv_sim_t *s, int cycles, float t0)
 
     for (int c = 0; c < cycles; c++) {
         for (int k = 0; k < N; k++) {
-            app_meas_t m = { (float)s->x[1], (float)s->x[0], s->vdc };
+            app_meas_t m = { (float)s->x[1], (float)s->x[0], s->vdc, false };
             app_out_t  next;
             inv_step(&s->cmd, &m, &next, &s->st);
             v[k] = (float)s->x[1];
@@ -272,7 +293,7 @@ static inv_meas_t inv_sim_run(inv_sim_t *s, int cycles, float t0)
 static int inv_tests(const char *dir)
 {
     char path[512];
-    const int closed = (INV_CONTROL_MODE == INV_CLOSED_LOOP);
+    const int closed = (CONTROL_MODE == CTRL_CLOSED_LOOP);
     printf("Inverter, %s (Vdc %.0f V, %.0f V peak, %.0f Hz)\n",
            closed ? "closed loop (PR + inner current P)" : "open loop",
            INV_VDC_NOM_V, INV_VAC_PEAK_V, INV_F_OUT_HZ);
@@ -306,11 +327,11 @@ static int inv_tests(const char *dir)
           "after load step 10->5 ohm: %.2f V peak", r.fund);
     CHECK(r.i_peak < INV_OCP_A, "current peak %.2f A below OCP", r.i_peak);
 
-    /* 3. DC-link drop 48 V -> 40 V. */
-    s.vdc = 40.0f;
+    /* 3. DC-link drop to 5/6 of nominal (48 -> 40 V, 42 -> 35 V). */
+    s.vdc = INV_VDC_NOM_V * 5.0f / 6.0f;
     r = inv_sim_run(&s, 25, 1.5f);
     CHECK(fabsf(r.fund - INV_VAC_PEAK_V) < tol * INV_VAC_PEAK_V,
-          "after Vdc 48->40 V: %.2f V peak", r.fund);
+          "after Vdc %.0f->%.0f V: %.2f V peak", INV_VDC_NOM_V, s.vdc, r.fund);
     if (s_csv) { fclose(s_csv); s_csv = NULL; }
 
     /* 4. Output short. Open loop: the current runs away and trips OCP.
@@ -343,12 +364,24 @@ static int inv_tests(const char *dir)
 /* ------------------------------------------------------------------------ */
 /* Robustness: +/-50 % L and C error, and light / no load.                   */
 /* ------------------------------------------------------------------------ */
+/* Allowed steady-state peak-to-peak output ripple in the robustness runs.
+ * Open loop at no load: nothing damps the LC in this lossless model, so the
+ * step from the minimum duty at start-up (DUTY_MIN * Vin) keeps ringing;
+ * require only that it stays within twice that step (no growth). */
+static float buck_ripple_limit(int closed, float r_load)
+{
+    if (closed || r_load < 100.0f) {
+        return 0.01f;
+    }
+    return 2.0f * DUTY_MIN * BUCK_VIN_NOM_V;
+}
+
 static void robustness_tests(void)
 {
     static const float sc[4][2] = { {0.5f, 0.5f}, {1.5f, 1.5f}, {0.5f, 1.5f}, {1.5f, 0.5f} };
     static const float loads_buck[2] = { 6.0f, 1000.0f };
     static const float loads_inv[2]  = { 10.0f, 1e6f };
-    const int closed = (INV_CONTROL_MODE == INV_CLOSED_LOOP);
+    const int closed = (CONTROL_MODE == CTRL_CLOSED_LOOP);
 
     printf("Robustness (L, C at 50..150 %% of design values; rated and no load)\n");
     for (int i = 0; i < 4; i++) {
@@ -367,7 +400,7 @@ static void robustness_tests(void)
                 if (b.x[1] > hi) hi = (float)b.x[1];
             }
             CHECK(b.st.state == APP_STATE_RUN && fabsf(0.5f * (lo + hi) - BUCK_VOUT_REF_V) < 0.12f
-                  && hi - lo < 0.01f,
+                  && hi - lo < buck_ripple_limit(closed, loads_buck[j]),
                   "buck L x%.1f C x%.1f R=%4.0f ohm: %.3f V, %.1e V p-p",
                   s_lscale, s_cscale, loads_buck[j], 0.5f * (lo + hi), hi - lo);
 
